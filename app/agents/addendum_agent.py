@@ -29,9 +29,17 @@ class AddendumAgent:
             return {"detected_conflicts": 0, "conflicts": []}
 
         facts = (await db_session.execute(
-            select(ProjectFact).where(ProjectFact.project_id == project_id)
+            select(ProjectFact).where(ProjectFact.project_id == project_id, ProjectFact.confirmation_status.in_(["confirmed", "modified", "pending"]))
+            .order_by(ProjectFact.updated_at, ProjectFact.id)
         )).scalars().all()
         fact_map = {f.fact_key: f for f in facts}
+        prior_tasks = (await db_session.scalars(select(ConfirmationTask).where(
+            ConfirmationTask.project_id == project_id, ConfirmationTask.task_type == "addendum_conflict",
+        ))).all()
+        prior_conflicts = {
+            (task.resource_id, task.source_document_id, task.source_page, (task.candidate_value or {}).get("old_value"),
+             (task.candidate_value or {}).get("new_value")) for task in prior_tasks
+        }
         conflicts = []
 
         for doc in docs:
@@ -46,6 +54,10 @@ class AddendumAgent:
                     old_value = old_fact.fact_value or ""
                     if normalize_value(old_value) == normalize_value(new_value):
                         continue
+                    signature = (old_fact.id, doc.id, page.page_number, old_value, new_value)
+                    if signature in prior_conflicts:
+                        continue
+                    prior_conflicts.add(signature)
                     conflict = {
                         "fact_key": key,
                         "old_value": old_value,

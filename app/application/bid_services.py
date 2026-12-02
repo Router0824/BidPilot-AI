@@ -71,6 +71,7 @@ class RequirementService:
             .where(and_(
                 Requirement.project_id == project_id,
                 Requirement.risk_level == RiskLevel.LOW.value,
+                Requirement.mandatory.is_not(True),
                 Requirement.status == RequirementStatus.PENDING.value,
             ))
             .values(status=RequirementStatus.CONFIRMED.value)

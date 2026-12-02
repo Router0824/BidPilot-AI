@@ -17,7 +17,9 @@ from app.core.auth import require_auth
 from app.core.database import Base, get_db
 from app.core.config import settings
 from app.domain.models import (Project, OutlineSection, DraftVersion, SectionProtection,
-    KnowledgeChunk, ReviewRun, ReviewFinding, Requirement, Document, ProjectMember)
+    KnowledgeChunk, ReviewRun, ReviewFinding, Requirement, Document, ProjectMember, ProjectFact,
+    WorkflowRun, WorkflowPlan, NodeRun)
+from app.workflows.workflow_service import WorkflowService
 from app.application.editing_service import write_version, set_protection
 from app.application.review_export_service import ReviewService, FixerService, ExportService
 from app.application.knowledge_service import KnowledgeIndexService
@@ -64,6 +66,116 @@ class ProductivityTests(unittest.IsolatedAsyncioTestCase):
     async def save(self, content="人工正文", version=None, **extra):
         return await self.client.put("/api/v1/projects/p/outline/sections/s/editor", json={
             "content": content, "expected_version_id": version, **extra})
+
+    async def test_project_list_reports_unresolved_facts_separately_from_confirmation_tasks(self):
+        async with self.sessions() as db:
+            db.add_all([
+                ProjectFact(project_id="p", fact_key="duration", fact_value="90 天", confirmation_status="pending"),
+                ProjectFact(project_id="p", fact_key="budget", fact_value="待确认", confirmation_status="uncertain"),
+                ProjectFact(project_id="p", fact_key="warranty", fact_value="1 年", confirmation_status="confirmed"),
+            ])
+            await db.commit()
+
+        response = await self.client.get("/api/v1/projects")
+        self.assertEqual(response.status_code, 200)
+        projects = {project["id"]: project for project in response.json()["data"]}
+        self.assertEqual(projects["p"]["pending_fact_count"], 2)
+        self.assertEqual(projects["p"]["pending_confirmation_count"], 0)
+        self.assertEqual(projects["other"]["pending_fact_count"], 0)
+
+    async def test_workflow_waits_for_facts_and_applies_approved_addendum_before_continuing(self):
+        async def upload(name, text, kind):
+            response = await self.client.post("/api/v1/projects/p/documents", data={"document_type": kind},
+                                              files={"file": (name, text.encode(), "text/plain")})
+            self.assertEqual(response.status_code, 200, response.text)
+            return response.json()["data"]["id"]
+
+        await upload("main.txt", "项目名称：档案平台\n工期：120 天\n系统必须提供操作日志和归档记录。", "tender_main")
+        addendum = await upload("addendum.txt", "工期：90 天", "addendum")
+        root = "/api/v1/projects/p/workflow"
+        started = await self.client.post(f"{root}/start")
+        self.assertEqual(started.status_code, 200, started.text)
+        run_id = started.json()["data"]["workflow_run_id"]
+        waiting = (await self.client.get(root)).json()["data"]
+        self.assertEqual(waiting["current_node"], "extract_project_facts")
+        self.assertGreater(waiting["resume_blockers"]["facts"], 0)
+        self.assertEqual((await self.client.post(f"{root}/resume")).status_code, 409)
+        for fact in (await self.client.get("/api/v1/projects/p/facts")).json()["data"]:
+            response = await self.client.post(f"/api/v1/projects/p/facts/{fact['id']}/confirm",
+                                              json={"action": "approve", "resource_version": fact["version"]})
+            self.assertEqual(response.status_code, 200, response.text)
+
+        resumed = await self.client.post(f"{root}/resume")
+        self.assertEqual(resumed.status_code, 200, resumed.text)
+        waiting = (await self.client.get(root)).json()["data"]
+        self.assertEqual(waiting["current_node"], "detect_addendum_conflicts")
+        self.assertEqual(waiting["resume_blockers"]["confirmation_tasks"], 1)
+        task, = (await self.client.get(f"{root}/confirmations")).json()["data"]
+        self.assertEqual(task["source_document_id"], addendum)
+        self.assertEqual(task["candidate_value"]["new_value"], "90 天")
+        resolve = f"{root}/confirmations/{task['id']}/resolve"
+        body = {"action": "approve", "resource_version": task["resource_version"]}
+        off_project = await self.client.post(resolve.replace("/p/", "/other/"), json=body)
+        self.assertEqual(off_project.status_code, 404)
+        self.user["role"] = "writer"
+        self.assertEqual((await self.client.post(resolve, json=body)).status_code, 403)
+        self.user["role"] = "admin"
+        self.assertEqual((await self.client.post(resolve, json=body)).status_code, 200)
+        self.assertEqual((await self.client.post(resolve, json=body)).status_code, 409)
+        updated = next(f for f in (await self.client.get("/api/v1/projects/p/facts")).json()["data"] if f["fact_key"] == "duration")
+        self.assertEqual(updated["fact_value"], "90 天")
+        self.assertEqual(updated["source_document_id"], addendum)
+        self.assertEqual((await self.client.post(f"{root}/resume")).status_code, 200)
+        for node in ("extract_requirements", "generate_outline", "generate_draft"):
+            waiting = (await self.client.get(root)).json()["data"]
+            self.assertEqual(waiting["current_node"], node)
+            self.assertEqual(waiting["workflow_status"], "waiting_confirmation")
+            if node == "extract_requirements":
+                for requirement in (await self.client.get("/api/v1/projects/p/requirements")).json()["data"]:
+                    confirmed = await self.client.post(f"/api/v1/projects/p/requirements/{requirement['id']}/confirm")
+                    self.assertEqual(confirmed.status_code, 200, confirmed.text)
+            continued = await self.client.post(f"{root}/resume")
+            self.assertEqual(continued.status_code, 200, continued.text)
+        history = (await self.client.get(f"{root}/runs")).json()["data"]
+        self.assertEqual([run["id"] for run in history], [run_id])
+        historical = (await self.client.get(f"{root}/runs/{run_id}")).json()["data"]
+        self.assertEqual(historical["planner_plan"]["workflow_run_id"], run_id)
+        self.assertEqual(historical["workflow_status"], "succeeded")
+        self.assertEqual(historical["current_node"], "ready_to_export")
+
+    async def test_retry_stays_on_original_plan_and_stops_at_its_last_node(self):
+        async with self.sessions() as db:
+            db.add(WorkflowRun(id="retry-run", project_id="p", status="failed", current_node="review_document"))
+            db.add(WorkflowPlan(project_id="p", workflow_run_id="retry-run", plan_id="retry-plan",
+                                selected_nodes=[{"node_id": "review_document"}]))
+            db.add(NodeRun(workflow_run_id="retry-run", node_name="review_document", status="failed"))
+            await db.commit()
+        root = "/api/v1/projects/p/workflow"
+        self.assertEqual((await self.client.post(f"{root}/retry?node_name=generate_draft")).status_code, 409)
+        with patch.object(WorkflowService, "_dispatch_node", new=AsyncMock(return_value={"reviewed": True})) as dispatch:
+            response = await self.client.post(f"{root}/retry?node_name=review_document")
+            self.assertEqual(response.status_code, 200, response.text)
+            dispatch.assert_awaited_once_with("review_document", "p", None)
+        status = (await self.client.get(root)).json()["data"]
+        self.assertEqual(status["workflow_run_id"], "retry-run")
+        self.assertEqual(status["workflow_status"], "succeeded")
+        self.assertFalse(status["has_active_workflow"])
+        self.assertEqual([n["status"] for n in status["node_runs"]], ["failed", "succeeded"])
+
+    async def test_incremental_preview_is_project_scoped_and_single_use(self):
+        root = "/api/v1/projects/p/workflow"
+        body = {"change_type": "reviewer_issues_changed"}
+        response = await self.client.post(f"{root}/impact-preview", json=body)
+        self.assertEqual(response.status_code, 200, response.text)
+        preview = response.json()["data"]
+        body["preview_id"] = preview["id"]
+        invalid = await self.client.post(f"{root.replace('/p/', '/other/')}/incremental-rerun", json=body)
+        self.assertEqual(invalid.status_code, 409)
+        with patch.object(WorkflowService, "_dispatch_node", new=AsyncMock(return_value={"checked": True})):
+            executed = await self.client.post(f"{root}/incremental-rerun", json=body)
+        self.assertEqual(executed.status_code, 200, executed.text)
+        duplicate = await self.client.post(f"{root}/incremental-rerun", json=body)
+        self.assertEqual(duplicate.status_code, 409)
 
     async def test_manual_save_survives_reload_and_protects(self):
         response = await self.save()

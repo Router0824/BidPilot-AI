@@ -1,4 +1,5 @@
 from __future__ import annotations
+from datetime import datetime, timezone
 
 from sqlalchemy import and_, delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -13,6 +14,7 @@ from app.domain.models import (
     Requirement,
     RequirementEvidenceLink,
     ReviewFinding,
+    ReviewRun,
     ScoringItem,
 )
 
@@ -163,7 +165,7 @@ class EvidenceGraphService:
             section = (await self.db.execute(
                 select(OutlineSection).where(OutlineSection.id == req.response_section_id)
             )).scalar_one_or_none()
-            if section:
+            if section and section.project_id == req.project_id:
                 return section
         sections = list((await self.db.execute(
             select(OutlineSection).where(OutlineSection.project_id == req.project_id).order_by(OutlineSection.sort_order)
@@ -193,8 +195,12 @@ class EvidenceGraphService:
         locations = [f"requirement:{req.id}"]
         if section:
             locations.append(f"section:{section.id}")
+        latest_review = select(ReviewRun.id).where(
+            ReviewRun.project_id == req.project_id, ReviewRun.status == "completed",
+        ).order_by(ReviewRun.created_at.desc(), ReviewRun.id.desc()).limit(1).scalar_subquery()
         result = await self.db.execute(
             select(ReviewFinding).where(
+                ReviewFinding.review_run_id == latest_review,
                 ReviewFinding.location.in_(locations),
                 ReviewFinding.status == "open",
             )
@@ -228,9 +234,9 @@ class EvidenceGraphService:
             return CoverageStatus.CONFLICTED.value
         if req.status == "missing":
             return CoverageStatus.MISSING.value
-        if req.status == "pending" and req.risk_level == "high":
+        if req.status == "pending" and (req.risk_level == "high" or req.mandatory):
             return CoverageStatus.PENDING_CONFIRMATION.value
-        if draft and req.requirement_text and req.requirement_text[:20] in (draft.content or ""):
+        if req.status == "responded" and draft and (draft.content or "").strip() and self._knowledge_ids_from_draft(draft):
             return CoverageStatus.COVERED.value
         if draft or section or req.response_section_id or req.status in ("confirmed", "responded"):
             return CoverageStatus.PARTIALLY_COVERED.value
@@ -300,6 +306,19 @@ class EvidenceGraphService:
         docs: dict[str, Document],
         knowledge: dict[str, KnowledgeChunk],
     ) -> dict:
+        coverage = row.coverage_status
+        if coverage == CoverageStatus.COVERED.value:
+            ids = row.knowledge_evidence_ids or []
+            now = datetime.now(timezone.utc)
+            for kid in ids:
+                chunk = knowledge.get(kid)
+                if not chunk or not chunk.is_audited or chunk.is_expired or (
+                    chunk.valid_until and chunk.valid_until.replace(tzinfo=timezone.utc) <= now
+                ):
+                    coverage = CoverageStatus.PARTIALLY_COVERED.value
+                    break
+            if not ids or not req or req.status != "responded":
+                coverage = CoverageStatus.PARTIALLY_COVERED.value
         return {
             "link_id": row.id,
             "requirement_id": row.requirement_id,
@@ -322,7 +341,7 @@ class EvidenceGraphService:
             ],
             "generated_content_id": row.generated_content_id,
             "review_issue_ids": row.review_issue_ids or [],
-            "coverage_status": row.coverage_status,
+            "coverage_status": coverage,
             "human_confirmed": row.human_confirmed,
             "updated_at": str(row.updated_at),
         }

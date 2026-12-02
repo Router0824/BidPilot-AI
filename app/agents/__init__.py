@@ -240,11 +240,12 @@ class RequirementAgent(BaseAgent):
     """Extracts requirements, facts, and generates the requirement matrix."""
 
     async def extract_facts(self, project_id: str, db_session) -> dict:
+        from sqlalchemy import select
         from app.application.document_service import DocumentService
-        from app.domain.models import ConfirmStatus, ProjectFact, RiskLevel
+        from app.domain.models import ConfirmationTask, ConfirmStatus, ProjectFact, RiskLevel
 
         svc = DocumentService(db_session)
-        docs = await svc.list_documents(project_id)
+        docs = [doc for doc in await svc.list_documents(project_id) if doc.document_type != "addendum"]
         all_text = ""
         for doc in docs:
             pages = await svc.get_pages(doc.id)
@@ -253,20 +254,36 @@ class RequirementAgent(BaseAgent):
                     all_text += f"\n[doc:{doc.id} page:{p.page_number}]\n{p.text}\n"
 
         facts = await self._extract_facts_from_text(all_text, docs)
+        existing = {(fact.fact_key, fact.fact_value, fact.source_document_id, fact.source_page)
+                    for fact in await db_session.scalars(select(ProjectFact).where(ProjectFact.project_id == project_id))}
+        accepted_addenda = {(candidate.get("fact_key"), candidate.get("old_value"))
+                           for task in await db_session.scalars(select(ConfirmationTask).where(
+                               ConfirmationTask.project_id == project_id,
+                               ConfirmationTask.task_type == "addendum_conflict",
+                               ConfirmationTask.status.in_(["approve", "approved_modified"]),
+                           )) if (candidate := task.candidate_value)}
+        created = 0
         for f_data in facts:
+            source_id = f_data.get("source_doc_id", docs[0].id if docs else "")
+            source_page = f_data.get("source_page", 1)
+            key = (f_data["key"], f_data["value"], source_id, source_page)
+            if key in existing or (f_data["key"], f_data["value"]) in accepted_addenda:
+                continue
             fact = ProjectFact(
                 project_id=project_id,
                 fact_key=f_data["key"],
                 fact_value=f_data["value"],
-                source_document_id=f_data.get("source_doc_id", docs[0].id if docs else ""),
-                source_page=f_data.get("source_page", 1),
+                source_document_id=source_id,
+                source_page=source_page,
                 confidence=f_data.get("confidence", 0.85),
                 confirmation_status=ConfirmStatus.PENDING.value,
                 risk_level=f_data.get("risk_level", RiskLevel.HIGH.value),
             )
             db_session.add(fact)
+            existing.add(key)
+            created += 1
         await db_session.flush()
-        return {"extracted_facts": len(facts), "facts": facts}
+        return {"extracted_facts": created, "facts": facts}
 
     async def _extract_facts_from_text(self, text: str, docs: list) -> list[dict]:
         if self._has_real_llm() and text.strip():
@@ -336,6 +353,7 @@ class RequirementAgent(BaseAgent):
         return facts
 
     async def extract_requirements(self, project_id: str, db_session) -> dict:
+        from sqlalchemy import select
         from app.application.document_service import DocumentService
         from app.domain.models import Requirement, RequirementStatus, RiskLevel
 
@@ -349,7 +367,15 @@ class RequirementAgent(BaseAgent):
                     all_text += f"\n[doc:{doc.id} page:{p.page_number}]\n{p.text}\n"
 
         reqs = await self._extract_requirements_from_text(all_text, docs)
+        existing = {(r.requirement_text, r.source_document_id, r.source_page)
+                    for r in await db_session.scalars(select(Requirement).where(Requirement.project_id == project_id))}
+        created = 0
         for r_data in reqs:
+            source_id = r_data.get("source_doc_id", docs[0].id if docs else "")
+            source_page = r_data.get("source_page", 1)
+            key = (r_data["text"], source_id, source_page)
+            if key in existing:
+                continue
             req = Requirement(
                 project_id=project_id,
                 requirement_text=r_data["text"],
@@ -357,8 +383,8 @@ class RequirementAgent(BaseAgent):
                 mandatory=r_data.get("mandatory", False),
                 risk_level=r_data.get("risk_level", RiskLevel.MEDIUM.value),
                 evidence_required=r_data.get("evidence"),
-                source_document_id=r_data.get("source_doc_id", docs[0].id if docs else ""),
-                source_page=r_data.get("source_page", 1),
+                source_document_id=source_id,
+                source_page=source_page,
                 confidence=r_data.get("confidence", 0.8),
                 status=RequirementStatus.PENDING.value,
                 subject=r_data.get("subject"),
@@ -368,8 +394,10 @@ class RequirementAgent(BaseAgent):
                 penalty=r_data.get("penalty"),
             )
             db_session.add(req)
+            existing.add(key)
+            created += 1
         await db_session.flush()
-        return {"extracted_requirements": len(reqs), "requirements": reqs}
+        return {"extracted_requirements": created, "requirements": reqs}
 
     async def _extract_requirements_from_text(self, text: str, docs: list) -> list[dict]:
         if self._has_real_llm() and text.strip():
@@ -429,8 +457,14 @@ class RequirementAgent(BaseAgent):
         mandatory_triggers = ["必须", "须", "应当", "不得", "否决", "废标"]
 
         lines = text.split("\n")
-        for i, line in enumerate(lines):
+        source_doc_id = docs[0].id if docs else ""
+        source_page = 1
+        for line in lines:
             line = line.strip()
+            if marker := re.fullmatch(r"\[doc:([^\s]+) page:(\d+)\]", line):
+                source_doc_id, page = marker.groups()
+                source_page = int(page)
+                continue
             if len(line) < 15:
                 continue
 
@@ -459,8 +493,8 @@ class RequirementAgent(BaseAgent):
                 "mandatory": is_mandatory,
                 "risk_level": risk,
                 "evidence": None,
-                "source_doc_id": docs[0].id if docs else "",
-                "source_page": i // 30 + 1,
+                "source_doc_id": source_doc_id,
+                "source_page": source_page,
                 "confidence": 0.75,
             })
         return reqs
@@ -714,7 +748,9 @@ class DraftingAgent(BaseAgent):
         expected_version_id = section.current_version_id
 
         facts_result = await db_session.execute(
-            select(ProjectFact).where(ProjectFact.project_id == project_id)
+            select(ProjectFact).where(
+                ProjectFact.project_id == project_id, ProjectFact.confirmation_status.in_(["confirmed", "modified"]),
+            ).order_by(ProjectFact.updated_at, ProjectFact.id)
         )
         facts = {f.fact_key: f.fact_value for f in facts_result.scalars().all()}
 

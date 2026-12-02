@@ -91,7 +91,9 @@ async def update_project(
     project = await svc.update_project(project_id, data)
     if not project:
         raise HTTPException(404, "项目不存在")
-    await EnterpriseService(db).audit("project", project_id, "update", user, None, data.model_dump(exclude_unset=True))
+    await EnterpriseService(db).audit(
+        "project", project_id, "update", user, None, data.model_dump(mode="json", exclude_unset=True)
+    )
     return APIResponse(data={"id": project.id, "status": "updated"})
 
 

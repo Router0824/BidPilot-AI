@@ -125,7 +125,9 @@ class WorkflowImpactService:
         change_type: ChangeType = "documents_changed",
         changed_document_ids: list[str] | None = None,
     ) -> dict:
-        docs = await self._load_documents(project_id, changed_document_ids or [])
+        docs = await self._load_documents(project_id, changed_document_ids or []) if (
+            changed_document_ids or change_type in ("documents_changed", "addendum_uploaded")
+        ) else []
         latest_run = await self._latest_run(project_id)
         completed_nodes = await self._completed_nodes(latest_run.id) if latest_run else set()
         changed_signals = self.graph.signals_for_change(change_type, docs)

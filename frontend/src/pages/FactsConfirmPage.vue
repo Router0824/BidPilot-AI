@@ -17,7 +17,7 @@
           <input v-if="editingId === f.id" v-model="editValue" class="edit-input" />
           <span v-else>{{ f.fact_value }}</span>
         </span>
-        <span class="fact-source">{{ f.source_document_id?.slice(0,8) }} / P{{ f.source_page }}</span>
+        <span class="fact-source">{{ documentsById[f.source_document_id] || '未标注来源' }}<template v-if="f.source_page"> · 第 {{ f.source_page }} 页</template></span>
         <span class="fact-confidence" :title="f.confidence_detail?.explanation">
           <b :class="['confidence-dot', f.confidence_detail?.level]"></b>
           {{ confidencePercent(f) }}%
@@ -29,7 +29,7 @@
             <button class="btn-sm btn-approve" @click="saveEdit(f)">保存</button>
             <button class="btn-sm btn-edit" @click="cancelEdit">取消</button>
           </template>
-          <template v-else-if="f.confirmation_status === 'pending'">
+          <template v-else-if="!f.confirmation_status || ['pending', 'uncertain'].includes(f.confirmation_status)">
             <button class="btn-sm btn-approve" @click="approve(f)">确认</button>
             <button class="btn-sm btn-edit" @click="startEdit(f)">修改</button>
             <button class="btn-sm btn-reject" @click="reject(f)">拒绝</button>
@@ -51,12 +51,17 @@ const route = useRoute()
 const store = useAppStore()
 const projectId = route.params.id
 const facts = ref([])
+const documentsById = ref({})
 const loading = ref(true)
 const editingId = ref(null)
 const editValue = ref('')
 const recalculating = ref(false)
 
-onMounted(loadFacts)
+onMounted(async () => {
+  await loadFacts()
+  const docs = await store.fetchDocuments(projectId)
+  documentsById.value = Object.fromEntries(docs.map(doc => [doc.id, doc.name]))
+})
 
 async function loadFacts() {
   facts.value = await store.fetchFacts(projectId)
@@ -116,6 +121,7 @@ h2 { margin: 0 0 8px; color: #1a1a2e; }
 }
 .table-header { background: #f8f9fa; font-weight: 500; color: #666; border-bottom: 2px solid #eee; }
 .fact-row { border-bottom: 1px solid #f0f0f0; }
+.fact-row > span { min-width: 0; overflow-wrap: anywhere; }
 .fact-row.high { background: #fff5f5; }
 .fact-key { font-weight: 500; color: #333; }
 .fact-value { color: #555; }
@@ -134,6 +140,14 @@ h2 { margin: 0 0 8px; color: #1a1a2e; }
 .status-tag.confirmed { background: #d4edda; color: #155724; }
 .status-tag.rejected { background: #f8d7da; color: #721c24; }
 .actions { display: flex; gap: 6px; }
+.actions { flex-wrap: wrap; }
+.edit-input { max-width: 100%; }
+@media (max-width: 1060px) {
+  .table-header { display: none; }
+  .fact-row { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .fact-key, .fact-value, .fact-source, .actions { grid-column: 1 / -1; }
+  .fact-row > .risk-tag, .fact-row > .status-tag { justify-self: start; }
+}
 .btn-sm { padding: 4px 10px; font-size: 12px; border: none; border-radius: 4px; cursor: pointer; }
 .btn-primary { padding: 9px 16px; background: #0f3460; color: white; border: none; border-radius: 6px; cursor: pointer; font-weight: 600; transition: transform .15s, box-shadow .15s, background .15s; }
 .btn-primary:hover:not(:disabled) { background: #14508f; box-shadow: 0 8px 18px rgba(15,52,96,.18); transform: translateY(-1px); }

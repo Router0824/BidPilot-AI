@@ -2,7 +2,7 @@
   <div class="outline-page">
     <div class="header">
       <h2>章节编写</h2>
-      <router-link :to="`/project/${projectId}`">交付检查与 Word 导出</router-link>
+      <router-link :to="{ name: 'ProjectDetail', params: { id: projectId }, query: { panel: 'delivery' } }">交付检查与 Word 导出</router-link>
     </div>
 
     <div class="layout">
@@ -383,13 +383,14 @@ function scheduleProgressClear(sectionId) {
 .version-toolbar { flex-wrap: wrap; }
 .draft-body { overflow-wrap: anywhere; }
 @media (max-width: 800px) { .layout { grid-template-columns: minmax(0, 1fr) !important; } .outline-tree { max-height: 220px !important; } .editor-header { flex-wrap: wrap; gap: 12px; } .diff-grid { grid-template-columns: minmax(0, 1fr) !important; } }
-.header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
+.header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 16px; }
+.header a { font-size: 14px; }
 h2 { margin: 0; color: #1a1a2e; }
 .btn-primary { padding: 10px 20px; background: #0f3460; color: white; border: none; border-radius: 6px; cursor: pointer; font-size: 14px; }
 .btn-primary:disabled { opacity: 0.6; cursor: not-allowed; }
 .btn-secondary { padding: 8px 12px; background: #eee; border: none; border-radius: 6px; cursor: pointer; font-size: 13px; }
 .layout { display: grid; grid-template-columns: 320px 1fr; gap: 20px; }
-.outline-panel { background: white; border-radius: 10px; padding: 16px; box-shadow: 0 1px 4px rgba(0,0,0,0.06); }
+.outline-panel { background: white; border: 1px solid var(--line); border-radius: 8px; padding: 16px; }
 .outline-panel h3 { margin: 0 0 12px; font-size: 15px; color: #1a1a2e; }
 .outline-tree { max-height: 70vh; overflow-y: auto; }
 .node-item {
@@ -398,12 +399,12 @@ h2 { margin: 0; color: #1a1a2e; }
   border: 1px solid transparent;
 }
 .node-item:hover { background: #f5f6fa; }
-.node-item.active { background: #e8f4fd; border-color: #3498db; color: #0f3460; }
-.node-title { flex: 1; }
+.node-item.active { background: var(--brand-soft); border-color: var(--line-strong); color: var(--brand); }
+.node-title { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .node-status { font-size: 11px; padding: 2px 6px; border-radius: 8px; }
 .node-status.drafted { background: #d4edda; color: #155724; }
 .node-status.pending { background: #f0f0f0; color: #999; }
-.editor-panel { background: white; border-radius: 10px; padding: 20px; box-shadow: 0 1px 4px rgba(0,0,0,0.06); }
+.editor-panel { background: white; border: 1px solid var(--line); border-radius: 8px; padding: 16px; }
 .editor-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
 .editor-header h3 { margin: 0; font-size: 16px; color: #1a1a2e; }
 .agent-progress { margin-bottom: 14px; background: #f8fbff; border: 1px solid #dcecff; border-radius: 8px; overflow: hidden; }

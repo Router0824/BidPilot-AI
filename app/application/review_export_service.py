@@ -41,6 +41,8 @@ class ReviewService:
         from app.domain.models import utcnow
         review_run.completed_at = utcnow()
         await self.db.flush()
+        from app.application.evidence_service import EvidenceGraphService
+        await EvidenceGraphService(self.db).rebuild_project_links(project_id)
         return review_run
 
     async def _check_coverage(self, project_id: str, review_run_id: str) -> list[ReviewFinding]:
@@ -67,7 +69,10 @@ class ReviewService:
     async def _check_consistency(self, project_id: str, review_run_id: str) -> list[ReviewFinding]:
         findings = []
         facts_result = await self.db.execute(
-            select(ProjectFact).where(ProjectFact.project_id == project_id)
+            select(ProjectFact).where(
+                ProjectFact.project_id == project_id,
+                ProjectFact.confirmation_status.in_([ConfirmStatus.CONFIRMED.value, ConfirmStatus.MODIFIED.value]),
+            ).order_by(ProjectFact.updated_at, ProjectFact.id)
         )
         facts = {f.fact_key: f.fact_value for f in facts_result.scalars().all()}
 

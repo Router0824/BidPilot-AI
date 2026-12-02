@@ -1,49 +1,34 @@
 <template>
   <div class="evidence-page">
-    <DemoGuide
-      v-if="demoMode"
-      title="第 3 步：响应证据链"
-      body="点击左侧任意招标要求，右侧会展示来源页码、原文片段、投标章节、企业材料、生成内容和审查问题。"
-      :next-to="`/project/${projectId}/reviews?demo=1&step=fixer`"
-      next-label="进入审查修正"
-      :exit-to="`/project/${projectId}`"
-    />
-
-    <section class="evidence-hero">
-      <div>
-        <span class="eyebrow">TRACEABILITY GRAPH</span>
-        <h2>响应证据图谱主舞台</h2>
-        <p>招标原文、结构化要求、投标章节、企业材料和审查结果的可追溯链路</p>
-      </div>
-      <div class="hero-score">
-        <span>覆盖率</span>
-        <strong>{{ coverageRate }}%</strong>
-        <small>{{ riskOpen }} 个高风险待处理</small>
-      </div>
-    </section>
-
     <div class="header">
-      <div class="stage-note">
-        <strong>要求覆盖矩阵</strong>
-        <span>点击任意要求查看完整证据链</span>
-      </div>
+      <h1>响应证据图谱</h1>
       <div class="header-actions">
-        <button class="btn-secondary" @click="rebuild" :disabled="busy">{{ busy ? '重建中' : '重建链路' }}</button>
-        <button class="btn-primary" @click="load">{{ busy ? '刷新中' : '刷新' }}</button>
+        <button class="btn-secondary" @click="load" :disabled="busy">刷新</button>
+        <button class="btn-primary" @click="rebuild" :disabled="busy">{{ busy ? '处理中…' : '重建链路' }}</button>
       </div>
     </div>
 
     <div class="metrics">
-      <div><span>要求</span><strong>{{ matrix.length }}</strong></div>
-      <div><span>强制</span><strong>{{ countBy('mandatory', true) }}</strong></div>
+      <div><span>覆盖率</span><strong>{{ coverageRate }}%</strong></div>
+      <div><span>高风险待处理</span><strong>{{ riskOpen }}</strong></div>
       <div><span>已覆盖</span><strong>{{ statusCount('covered') }}</strong></div>
       <div><span>部分覆盖</span><strong>{{ statusCount('partially_covered') }}</strong></div>
       <div><span>缺失</span><strong>{{ statusCount('missing') }}</strong></div>
       <div><span>冲突</span><strong>{{ statusCount('conflicted') }}</strong></div>
     </div>
 
-    <div class="evidence-stage">
-      <div class="matrix-shell">
+    <div class="matrix-toolbar">
+      <h2>要求覆盖矩阵</h2>
+      <label>覆盖状态
+        <select v-model="coverageFilter">
+          <option value="">全部</option>
+          <option v-for="status in ['covered', 'partially_covered', 'missing', 'conflicted', 'pending_confirmation']" :key="status" :value="status">{{ coverageLabel(status) }}</option>
+        </select>
+      </label>
+      <label><input v-model="onlyHighRisk" type="checkbox" /> 仅高风险</label>
+    </div>
+    <div class="evidence-stage" :class="{ 'with-detail': chain || chainLoading }">
+      <div v-if="visibleRows.length" class="matrix-shell" tabindex="0" role="region" aria-label="证据矩阵表格">
         <table class="matrix-table">
           <thead>
             <tr>
@@ -61,8 +46,9 @@
             </tr>
           </thead>
           <tbody>
-            <tr v-for="row in matrix" :key="row.link_id" @click="selectRow(row)" :class="{active: selected?.link_id === row.link_id}">
-              <td class="req-cell">{{ trim(row.requirement_text, 120) }}</td>
+            <tr v-for="row in visibleRows" :key="row.link_id" :class="{ active: selected?.link_id === row.link_id }">
+              <td class="req-cell"><button type="button" class="req-link" :aria-pressed="selected?.link_id === row.link_id"
+                @click="selectRow(row, $event.currentTarget)">{{ trim(row.requirement_text, 120) }}</button></td>
               <td>P{{ row.source_page || '-' }}</td>
               <td class="quote-cell">{{ trim(row.source_quote, 90) }}</td>
               <td>{{ typeLabel(row.requirement_type) }}</td>
@@ -78,14 +64,14 @@
         </table>
       </div>
 
-      <aside :class="['chain-panel', { 'demo-focus': demoMode }]">
+      <p v-else class="matrix-empty" role="status">{{ busy ? '正在加载链路…' : (matrix.length ? '没有符合筛选条件的要求。' : '暂无证据链。') }}</p>
+      <aside v-if="chain || chainLoading" ref="chainPanel" class="chain-panel" tabindex="-1" aria-label="证据链详情">
         <template v-if="chain">
           <div class="chain-header">
             <div>
-              <span>Evidence Chain</span>
               <h3>证据链详情</h3>
             </div>
-            <button class="btn-icon" @click="chain = null">×</button>
+            <button type="button" class="btn-icon" aria-label="关闭证据链" @click="closeChain">×</button>
           </div>
 
           <div class="chain-path">
@@ -139,22 +125,16 @@
             </div>
           </section>
         </template>
-        <div v-else class="chain-empty">
-          <span>选择一条要求</span>
-          <strong>查看从招标原文到投标响应的完整链路</strong>
-          <p>这里会展示页码、原文片段、企业材料、生成内容和 Reviewer 问题。</p>
-        </div>
+        <p v-else role="status">正在加载证据链…</p>
       </aside>
     </div>
   </div>
 </template>
 
 <script setup>
-import { computed, ref, onMounted, watch } from 'vue'
+import { computed, nextTick, ref, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { useAppStore } from '../stores/app'
-import DemoGuide from '../components/DemoGuide.vue'
-import { scrollDemoFocus } from '../demoScroll'
 
 const route = useRoute()
 const store = useAppStore()
@@ -163,7 +143,14 @@ const matrix = ref([])
 const selected = ref(null)
 const chain = ref(null)
 const busy = ref(false)
-const demoMode = computed(() => route.query.demo === '1')
+const coverageFilter = ref('')
+const onlyHighRisk = ref(false)
+const chainLoading = ref(false)
+const chainPanel = ref(null)
+let chainRequest = 0
+let chainTrigger = null
+const visibleRows = computed(() => matrix.value.filter(row =>
+  (!coverageFilter.value || row.coverage_status === coverageFilter.value) && (!onlyHighRisk.value || row.risk_level === 'high')))
 const coverageRate = computed(() => {
   if (!matrix.value.length) return 0
   return Math.round((statusCount('covered') / matrix.value.length) * 100)
@@ -176,14 +163,6 @@ async function load() {
   busy.value = true
   try {
     matrix.value = await store.fetchCoverageMatrix(projectId)
-    if (demoMode.value && !matrix.value.length) {
-      await store.rebuildCoverageMatrix(projectId)
-      matrix.value = await store.fetchCoverageMatrix(projectId)
-    }
-    if (demoMode.value && matrix.value.length && !chain.value) {
-      await selectRow(matrix.value[0])
-    }
-    if (demoMode.value) scrollDemoFocus()
   } finally { busy.value = false }
 }
 
@@ -195,22 +174,37 @@ async function rebuild() {
   } finally { busy.value = false }
 }
 
-async function selectRow(row) {
+async function selectRow(row, trigger) {
+  const request = ++chainRequest
+  chainTrigger = trigger
   selected.value = row
-  chain.value = await store.fetchEvidenceChain(projectId, row.requirement_id)
-  if (demoMode.value) scrollDemoFocus()
+  chain.value = null
+  chainLoading.value = true
+  await nextTick()
+  if (window.matchMedia('(max-width: 900px)').matches) chainPanel.value?.focus()
+  try {
+    const result = await store.fetchEvidenceChain(projectId, row.requirement_id)
+    if (request === chainRequest) chain.value = result
+  } catch {
+    if (request === chainRequest) closeChain()
+  } finally {
+    if (request === chainRequest) chainLoading.value = false
+  }
 }
 
-watch(() => route.fullPath, () => {
-  if (demoMode.value) scrollDemoFocus()
-})
+function closeChain() {
+  chainRequest += 1
+  chainLoading.value = false
+  chain.value = null
+  selected.value = null
+  chainTrigger?.focus()
+}
 
 function trim(value, len) {
   const text = value || ''
   return text.length > len ? `${text.slice(0, len)}...` : text
 }
 function percent(value) { return Math.round((value || 0) * 100) }
-function countBy(key, value) { return matrix.value.filter(row => row[key] === value).length }
 function statusCount(status) { return matrix.value.filter(row => row.coverage_status === status).length }
 function typeLabel(t) { return { qualification: '资格', technical: '技术', commercial: '商务', scoring: '评分', delivery: '交付', format: '格式' }[t] || t }
 function riskLabel(r) { return { high: '高', medium: '中', low: '低' }[r] || r }
@@ -221,33 +215,28 @@ function coverageLabel(s) {
 
 <style scoped>
 .evidence-page { max-width: 1500px; position: relative; }
-.evidence-hero { display: flex; justify-content: space-between; gap: 20px; align-items: stretch; min-height: 180px; padding: 30px; margin-bottom: 16px; border-radius: 28px; color: white; background: linear-gradient(135deg, #0f172a 0%, #334155 58%, #94a3b8 100%); box-shadow: 0 28px 70px rgba(15, 23, 42, .2); }
-.eyebrow { display: block; margin-bottom: 12px; font-size: 12px; font-weight: 900; opacity: .72; }
-h2 { margin: 0; font-size: 40px; line-height: 1.08; color: white; }
-.evidence-hero p { margin: 12px 0 0; max-width: 720px; color: rgba(255,255,255,.75); font-size: 15px; line-height: 1.7; }
-.hero-score { min-width: 190px; border: 1px solid rgba(255,255,255,.22); border-radius: 24px; padding: 20px; background: rgba(255,255,255,.12); backdrop-filter: blur(18px); display: flex; flex-direction: column; justify-content: center; }
-.hero-score span { color: rgba(255,255,255,.7); font-size: 12px; font-weight: 800; }
-.hero-score strong { margin-top: 4px; font-size: 44px; line-height: 1; }
-.hero-score small { margin-top: 8px; color: rgba(255,255,255,.74); }
-.header { display: flex; justify-content: space-between; gap: 18px; align-items: center; margin-bottom: 14px; }
-.stage-note { display: flex; flex-direction: column; gap: 4px; }
-.stage-note strong { color: #111827; font-size: 16px; }
-.stage-note span { color: #64748b; font-size: 13px; }
-.header-actions { display: flex; gap: 10px; }
-.btn-primary, .btn-secondary { padding: 10px 16px; border-radius: 999px; cursor: pointer; font-size: 13px; font-weight: 800; }
-.btn-primary { background: #111827; color: white; border: none; box-shadow: 0 12px 26px rgba(15,23,42,.18); }
-.btn-secondary { background: white; color: #111827; border: 1px solid #dbe3ee; }
-.metrics { display: grid; grid-template-columns: repeat(6, minmax(110px, 1fr)); gap: 10px; margin-bottom: 14px; }
-.metrics div { background: rgba(255,255,255,.88); border-radius: 18px; border: 1px solid #edf0f2; padding: 14px; box-shadow: 0 12px 28px rgba(15,23,42,.05); }
-.metrics span { display: block; font-size: 12px; color: #667085; margin-bottom: 4px; }
-.metrics strong { font-size: 24px; color: #111827; }
-.evidence-stage { display: grid; grid-template-columns: minmax(0, 1fr) 390px; gap: 16px; align-items: start; }
-.matrix-shell { background: rgba(255,255,255,.9); border: 1px solid rgba(226,232,240,.95); border-radius: 24px; box-shadow: 0 18px 45px rgba(15,23,42,.08); overflow: auto; max-height: calc(100vh - 312px); }
-.matrix-table { width: 100%; border-collapse: collapse; min-width: 1300px; }
-.matrix-table th, .matrix-table td { text-align: left; padding: 10px 12px; border-bottom: 1px solid #edf0f2; font-size: 12px; vertical-align: top; }
+h1 { font-size: 27px; }
+h2 { font-size: 18px; margin-right: auto; }
+.header, .matrix-toolbar { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; align-items: center; margin-bottom: 14px; }
+.header-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.btn-primary, .btn-secondary { min-height: 36px; padding: 7px 12px; cursor: pointer; font-size: 14px; }
+.metrics { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); border-block: 1px solid var(--line); background: var(--paper); margin-bottom: 20px; }
+.metrics div { border-right: 1px solid var(--line); padding: 10px 12px; overflow-wrap: anywhere; }
+.metrics div:last-child { border-right: 0; }
+.metrics span { display: block; font-size: 13px; color: var(--ink-soft); margin-bottom: 4px; }
+.metrics strong { font-size: 22px; color: var(--brand-ink); font-variant-numeric: tabular-nums; }
+.matrix-toolbar label { display: flex; gap: 6px; align-items: center; font-size: 14px; }
+.matrix-toolbar select { min-height: 34px; padding: 5px 7px; }
+.matrix-empty { padding: 12px 0; color: var(--ink-soft); }
+.evidence-stage { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-items: start; }
+.evidence-stage.with-detail { grid-template-columns: minmax(0, 1fr) minmax(280px, 345px); }
+.matrix-shell { background: var(--paper); border: 1px solid var(--line); border-radius: 8px; overflow: auto; max-height: 63dvh; }
+.matrix-table { width: 100%; border-collapse: collapse; min-width: 1140px; }
+.matrix-table th, .matrix-table td { text-align: left; padding: 10px; border-bottom: 1px solid var(--line); font-size: 13px; vertical-align: top; }
 .matrix-table th { position: sticky; top: 0; z-index: 1; background: rgba(248,250,252,.96); color: #475569; font-weight: 800; backdrop-filter: blur(12px); }
-.matrix-table tr { cursor: pointer; }
-.matrix-table tr:hover, .matrix-table tr.active { background: #f1f7ff; }
+.matrix-table tr:hover, .matrix-table tr.active { background: var(--brand-soft); }
+.req-link { border: 0; background: transparent; color: var(--brand); text-align: left; font-weight: 650; cursor: pointer; line-height: 1.5; }
+.req-link:hover { text-decoration: underline; }
 .req-cell { min-width: 260px; color: #243044; font-weight: 600; }
 .quote-cell { min-width: 220px; color: #667085; }
 .risk-tag, .coverage-tag { display: inline-flex; padding: 2px 8px; border-radius: 999px; font-size: 11px; white-space: nowrap; }
@@ -259,24 +248,8 @@ h2 { margin: 0; font-size: 40px; line-height: 1.08; color: white; }
 .coverage-tag.missing { background: #fde2e2; color: #9f1d1d; }
 .coverage-tag.conflicted { background: #fff4cc; color: #835b00; }
 .coverage-tag.pending_confirmation { background: #f3e8ff; color: #6b21a8; }
-.chain-panel { position: sticky; top: 88px; max-height: calc(100vh - 112px); overflow: auto; background: rgba(255,255,255,.92); border: 1px solid #dfe6ee; border-radius: 24px; box-shadow: 0 18px 48px rgba(15,23,42,.12); padding: 18px; }
-.demo-focus {
-  border-color: rgba(17,24,39,.3);
-  box-shadow: 0 0 0 4px rgba(17,24,39,.08), 0 26px 70px rgba(15,23,42,.16);
-}
-.demo-focus::before {
-  content: "Demo Focus";
-  display: inline-flex;
-  margin-bottom: 10px;
-  padding: 5px 10px;
-  border-radius: 999px;
-  background: #111827;
-  color: white;
-  font-size: 11px;
-  font-weight: 900;
-}
+.chain-panel { position: sticky; top: 16px; max-height: calc(100dvh - 40px); overflow: auto; background: var(--paper); border: 1px solid var(--line); border-radius: 8px; padding: 16px; overflow-wrap: anywhere; }
 .chain-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
-.chain-header span { display: block; margin-bottom: 3px; color: #94a3b8; font-size: 11px; font-weight: 900; text-transform: uppercase; }
 .chain-header h3 { margin: 0; font-size: 20px; color: #111827; }
 .btn-icon { width: 32px; height: 32px; border-radius: 50%; border: 1px solid #d0d7de; background: white; cursor: pointer; font-size: 18px; }
 .chain-path { display: flex; align-items: center; gap: 8px; padding: 10px; margin-bottom: 12px; border-radius: 16px; background: #f8fafc; color: #475569; font-size: 12px; font-weight: 800; }
@@ -293,15 +266,11 @@ blockquote { margin: 0; padding: 12px 14px; background: #f8fafc; border-left: 3p
 .material-card span, .issue-card span { display: block; margin-top: 4px; font-size: 12px; color: #667085; }
 .generated { white-space: pre-wrap; background: #fafafa; padding: 10px; border-radius: 12px; }
 .empty-small { color: #98a2b3; font-size: 13px; }
-.chain-empty { min-height: 420px; display: flex; flex-direction: column; justify-content: center; gap: 10px; color: #64748b; }
-.chain-empty span { color: #94a3b8; font-size: 12px; font-weight: 900; }
-.chain-empty strong { color: #111827; font-size: 22px; line-height: 1.25; }
-.chain-empty p { margin: 0; line-height: 1.7; }
 @media (max-width: 900px) {
-  .metrics { grid-template-columns: repeat(2, 1fr); }
-  .header, .evidence-hero { flex-direction: column; }
-  .evidence-stage { grid-template-columns: 1fr; }
+  .metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .metrics div:nth-child(3) { border-right: 0; }
+  .metrics div:nth-child(-n+3) { border-bottom: 1px solid var(--line); }
+  .evidence-stage.with-detail { grid-template-columns: minmax(0, 1fr); }
   .chain-panel { position: static; max-height: none; }
-  h2 { font-size: 32px; }
 }
 </style>

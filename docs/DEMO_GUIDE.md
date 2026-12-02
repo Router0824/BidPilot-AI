@@ -45,29 +45,14 @@ The command creates or reuses a project named `BidPilot-AI Mock 演示项目` wi
 
 These accounts are only for local Mock demonstration and must not be used in production.
 
-## 90-Second Narrative For The Current Build
+## Run the sample project
 
-1. Log in as `bid_manager`.
-2. Open `BidPilot-AI Mock 演示项目`.
-3. Show the uploaded main tender, addendum, and qualification material.
-4. Start the existing fixed workflow in Mock mode.
-5. Open Agent Task Center and show the Planner Agent decision block.
-6. Point out why `parse_documents` is skipped when seeded files are already parsed.
-7. Show which planned nodes require human confirmation.
-8. Use the incremental rerun preview to show the addendum impact range.
-9. Point out that `parse_documents` is preserved while fact, addendum, requirement, outline, draft, review, and export-readiness nodes are affected.
-10. Confirm the high-risk incremental rerun and watch the SSE progress stream.
-11. Show addendum conflict detection for the changed schedule.
-12. Show extracted requirements and the high-risk qualification requirement.
-13. Open Response Evidence Graph and show the requirement coverage matrix.
-14. Click a requirement and show the full source document, page, source quote, target section, enterprise material, generated content, and review chain.
-15. Generate or inspect an outline and draft.
-16. Run review and show uncovered or risky items.
-17. Use Fixer on a low-risk citation issue and show the before/after diff.
-18. Use Fixer on a high-risk issue and show that it stops for human handling instead of rewriting.
-19. Export the current document.
-
-Current limitation: timeout/retry/cost enforcement is planned for a later phase and is not represented as completed in this guide.
+1. Log in as `bid_manager` and open `BidPilot-AI Mock 演示项目`.
+2. Open **Agent 工作流** and start a run. Review the selected and skipped steps in **执行概览**.
+3. When execution pauses, check the linked project facts or requirements. In **人工确认**, compare the original and addendum values, verify the source page, and record a decision. Return to the run and select **确认并继续**.
+4. After uploading an addendum, open **变更影响**, select the affected file, and calculate its impact. Confirm any high-risk changes before starting the incremental run.
+5. Use **执行记录** to review previous runs. When the current node fails, correct the cause and select **重试当前节点**.
+6. Check the response evidence and review findings, then open **Word 交付** to download a working draft or a final copy when the delivery checks pass.
 
 ## Troubleshooting
 

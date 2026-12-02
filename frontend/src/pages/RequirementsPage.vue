@@ -66,7 +66,7 @@ const requirements = ref([])
 const sections = ref([])
 const filterRisk = ref('')
 const filterType = ref('')
-const filterStatus = ref('')
+const filterStatus = ref(route.query.status === 'pending' ? 'pending' : '')
 const confirmingId = ref('')
 const recalculating = ref(false)
 
@@ -78,7 +78,10 @@ onMounted(async () => {
 
 async function assignSection(requirement, sectionId) {
   try {
-    await api.patch(`/projects/${projectId}/requirements/${requirement.id}`, { response_section_id: sectionId || null, status: 'confirmed' })
+    const payload = { response_section_id: sectionId || null }
+    const canConfirm = ['admin', 'project_admin', 'reviewer'].includes(store.user?.role)
+    if (sectionId && (canConfirm || (!requirement.mandatory && requirement.risk_level !== 'high'))) payload.status = 'confirmed'
+    await api.patch(`/projects/${projectId}/requirements/${requirement.id}`, payload)
     await loadReqs()
   } catch { await loadReqs() }
 }
@@ -132,8 +135,8 @@ async function recalculate() {
 
 <style scoped>
 .req-page { max-width: 1400px; }
-.header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
-.header-actions { display: flex; gap: 10px; }
+.header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 16px; }
+.header-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 h2 { margin: 0; color: #1a1a2e; }
 .btn-primary { padding: 10px 20px; background: #0f3460; color: white; border: none; border-radius: 6px; cursor: pointer; font-size: 14px; }
 .btn-secondary { padding: 10px 16px; background: #fff; color: #0f3460; border: 1px solid #b9cce3; border-radius: 6px; cursor: pointer; font-size: 14px; font-weight: 600; }

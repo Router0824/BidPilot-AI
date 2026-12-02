@@ -1,34 +1,40 @@
 <template>
   <div class="reviews-page">
-    <DemoGuide
-      v-if="demoMode"
-      title="第 4 步：Reviewer/Fixer 闭环"
-      body="先展示结构化审查问题，再演示低风险自动修正和高风险人工处理，强调系统不会无限循环或擅自改写关键承诺。"
-      :next-to="`/project/${projectId}`"
-      next-label="完成演示"
-      :exit-to="`/project/${projectId}`"
-    />
-
     <div class="header">
-      <h2>审查中心</h2>
+      <h1>审查中心</h1>
       <button class="btn-primary" @click="runReview" :disabled="reviewing">{{ reviewing ? '审查中...' : '开始审查' }}</button>
     </div>
 
     <div v-if="reviews.length" class="reviews-list">
-      <div v-for="r in reviews" :key="r.id" class="review-card">
+      <div class="review-card">
         <div class="review-header">
-          <span class="review-type">{{ r.review_type === 'full' ? '全面审查' : r.review_type }}</span>
-          <span :class="['review-status', r.status]">{{ r.status === 'completed' ? '已完成' : r.status }}</span>
-          <span class="review-time">{{ new Date(r.created_at).toLocaleString('zh-CN') }}</span>
+          <strong>最近一次审查</strong>
+          <span>{{ reviews[0].review_type === 'full' ? '全面审查' : reviews[0].review_type }}</span>
+          <span :class="['review-status', reviews[0].status]">{{ reviews[0].status === 'completed' ? '已完成' : reviews[0].status }}</span>
+          <time class="review-time">{{ formatTime(reviews[0].created_at) }}</time>
         </div>
-        <div class="review-summary">发现 {{ r.findings_count }} 个问题</div>
+        <div class="review-summary">{{ openCount }} 项待处理 · {{ findings.length - openCount }} 项已处理</div>
       </div>
+      <details v-if="reviews.length > 1" class="review-history">
+        <summary>历史审查（{{ reviews.length - 1 }}）</summary>
+        <ul><li v-for="r in reviews.slice(1)" :key="r.id">{{ formatTime(r.created_at) }} · {{ r.review_type === 'full' ? '全面审查' : r.review_type }} · {{ r.findings_count }} 项问题</li></ul>
+      </details>
     </div>
 
-    <div v-if="findings.length" :class="['findings-section', { 'demo-focus': demoMode }]">
-      <h3>最新审查发现</h3>
+    <div v-if="findings.length" class="findings-section">
+      <div class="findings-heading">
+        <h2>最新审查发现</h2>
+        <label>处理状态
+          <select v-model="findingFilter">
+            <option value="all">全部</option>
+            <option value="open">待处理</option>
+            <option value="resolved">已处理</option>
+          </select>
+        </label>
+      </div>
+      <p v-if="!visibleFindings.length" class="empty">此分类暂无审查问题。</p>
       <div class="findings-list">
-        <div v-for="f in findings" :key="f.id" :class="['finding-item', f.risk_level]">
+        <div v-for="f in visibleFindings" :key="f.id" :class="['finding-item', f.risk_level]">
           <div class="finding-header">
             <span :class="['risk-badge', f.risk_level]">{{ riskLabel(f.risk_level) }}</span>
             <span class="finding-type">{{ typeLabel(f.finding_type) }}</span>
@@ -49,7 +55,9 @@
       </div>
     </div>
 
-    <div v-if="fixAttempts.length" :class="['fix-section', { 'demo-focus': demoMode }]">
+    <p v-else-if="reviews.length && !reviewing" class="empty">最近一次审查未发现问题。</p>
+
+    <div v-if="fixAttempts.length" class="fix-section">
       <h3>Fixer 修改记录</h3>
       <div v-for="a in fixAttempts" :key="a.id" :class="['fix-card', a.status]">
         <div class="fix-header">
@@ -79,12 +87,11 @@
 </template>
 
 <script setup>
-import { computed, ref, onMounted, watch } from 'vue'
+import { computed, ref, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { useAppStore } from '../stores/app'
-import DemoGuide from '../components/DemoGuide.vue'
-import { scrollDemoFocus } from '../demoScroll'
 import api from '../api'
+import { formatTime } from '../workflowLabels'
 
 const route = useRoute()
 const store = useAppStore()
@@ -94,16 +101,15 @@ const findings = ref([])
 const fixAttempts = ref([])
 const reviewing = ref(false)
 const fixingId = ref('')
-const demoMode = computed(() => route.query.demo === '1')
+const findingFilter = ref('all')
+const openCount = computed(() => findings.value.filter(f => f.status === 'open').length)
+const visibleFindings = computed(() => findings.value.filter(f =>
+  findingFilter.value === 'all' || (f.status === 'open') === (findingFilter.value === 'open')))
 
 onMounted(async () => {
   reviews.value = await store.listReviews(projectId)
   await loadFindings()
   fixAttempts.value = await store.listFixAttempts(projectId)
-  if (demoMode.value && !reviews.value.length && !fixAttempts.value.length) {
-    await prepareDemoReview()
-  }
-  if (demoMode.value) scrollDemoFocus()
 })
 
 function riskLabel(r) { return { high: '高风险', medium: '中风险', low: '低风险' }[r] || r }
@@ -124,33 +130,12 @@ function preview(text) {
 async function runReview() {
   reviewing.value = true
   try {
-    const result = await store.runReview(projectId, 'full')
+    await store.runReview(projectId, 'full')
     await loadFindings()
     reviews.value = await store.listReviews(projectId)
     fixAttempts.value = await store.listFixAttempts(projectId)
-    if (demoMode.value) scrollDemoFocus()
   } finally { reviewing.value = false }
 }
-
-async function prepareDemoReview() {
-  reviewing.value = true
-  try {
-    const result = await store.runReview(projectId, 'full')
-    findings.value = result.findings || []
-    const fixable = findings.value.filter(f => f.auto_fix_allowed && f.status === 'open').slice(0, 2)
-    for (const finding of fixable) {
-      await store.fixFinding(projectId, finding.id, true)
-      await loadFindings()
-    }
-    reviews.value = await store.listReviews(projectId)
-    fixAttempts.value = await store.listFixAttempts(projectId)
-    if (demoMode.value) scrollDemoFocus()
-  } finally { reviewing.value = false }
-}
-
-watch(() => route.fullPath, () => {
-  if (demoMode.value) scrollDemoFocus()
-})
 
 async function fixFinding(f) {
   fixingId.value = f.id
@@ -181,37 +166,23 @@ async function loadFindings() {
 
 <style scoped>
 .reviews-page { max-width: 1200px; }
-.header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; }
-h2 { margin: 0; color: #1a1a2e; }
+.header, .findings-heading { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 14px; }
+h1 { font-size: 27px; }
+h2 { font-size: 18px; }
 .btn-primary { padding: 10px 20px; background: #0f3460; color: white; border: none; border-radius: 6px; cursor: pointer; font-size: 14px; }
 .btn-primary:disabled { opacity: 0.6; }
 .reviews-list { margin-bottom: 24px; }
-.review-card { background: white; border-radius: 8px; padding: 14px 20px; margin-bottom: 10px; box-shadow: 0 1px 4px rgba(0,0,0,0.06); }
-.review-header { display: flex; gap: 12px; align-items: center; font-size: 13px; }
-.review-type { font-weight: 500; }
-.review-status.completed { color: #27ae60; }
-.review-time { margin-left: auto; color: #999; font-size: 12px; }
-.review-summary { margin-top: 6px; font-size: 13px; color: #666; }
-.findings-section h3 { margin: 0 0 12px; font-size: 16px; color: #1a1a2e; }
-.demo-focus {
-  position: relative;
-  border-radius: 18px;
-  box-shadow: 0 0 0 4px rgba(17,24,39,.08);
-}
-.demo-focus::before {
-  content: "Demo Focus";
-  position: absolute;
-  right: 14px;
-  top: -12px;
-  padding: 5px 10px;
-  border-radius: 999px;
-  background: #111827;
-  color: white;
-  font-size: 11px;
-  font-weight: 900;
-}
+.review-card { background: white; border-block: 1px solid var(--line); padding: 13px 12px; }
+.review-header { display: flex; flex-wrap: wrap; gap: 9px; align-items: center; font-size: 14px; }
+.review-status.completed { color: var(--brand); }
+.review-time { margin-left: auto; color: var(--ink-soft); font-size: 13px; }
+.review-summary, .review-history { margin-top: 8px; font-size: 14px; color: var(--ink-soft); }
+.review-history summary { cursor: pointer; }
+.review-history ul { padding: 6px 22px; line-height: 1.6; }
+.findings-heading label { font-size: 14px; }
+.findings-heading select { padding: 6px 8px; }
 .findings-list { display: flex; flex-direction: column; gap: 10px; }
-.finding-item { background: white; border-radius: 8px; padding: 16px; box-shadow: 0 1px 4px rgba(0,0,0,0.06); border-left: 4px solid #ddd; }
+.finding-item { background: white; border-radius: 8px; padding: 14px; border: 1px solid var(--line); border-left-width: 3px; overflow-wrap: anywhere; }
 .finding-item.high { border-left-color: #e74c3c; }
 .finding-item.medium { border-left-color: #f39c12; }
 .finding-header { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
@@ -224,9 +195,9 @@ h2 { margin: 0; color: #1a1a2e; }
 .finding-status.resolved { background: #d4edda; color: #155724; }
 .finding-desc { font-size: 13px; color: #333; margin: 0 0 4px; }
 .finding-suggestion { font-size: 12px; color: #888; margin: 0 0 8px; }
-.finding-actions { display: flex; gap: 8px; }
+.finding-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .btn-sm { padding: 4px 12px; font-size: 12px; border: none; border-radius: 4px; cursor: pointer; }
-.btn-resolve { background: #27ae60; color: white; }
+.btn-resolve { background: var(--brand); color: white; }
 .btn-ignore { background: #eee; color: #666; }
 .btn-fix { background: #0f3460; color: white; }
 .fix-section { margin-top: 24px; }
@@ -242,7 +213,7 @@ h2 { margin: 0; color: #1a1a2e; }
 .diff-grid h4 { margin: 0 0 6px; font-size: 12px; color: #666; }
 pre { margin: 0; min-height: 92px; max-height: 180px; overflow: auto; white-space: pre-wrap; background: #f8fafc; border: 1px solid #edf0f2; border-radius: 6px; padding: 10px; font-size: 12px; color: #344054; }
 .diff-added { margin-top: 10px; white-space: pre-wrap; background: #effaf3; color: #176b35; border-radius: 6px; padding: 8px 10px; font-size: 12px; }
-.empty { text-align: center; padding: 60px 0; color: #999; font-size: 14px; }
+.empty { padding: 18px 0; color: var(--ink-soft); font-size: 14px; }
 @media (max-width: 760px) {
   .diff-grid { grid-template-columns: 1fr; }
 }

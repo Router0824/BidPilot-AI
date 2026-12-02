@@ -36,7 +36,8 @@ async def workbench(db, project_id):
             add(fact.id, f"确认事实：{fact.fact_key}", "facts", fact.risk_level, "confirmation")
     for task in confirmations:
         if task.status == "pending":
-            add(task.id, f"待确认：{task.task_type}", "workflow", task.risk_level, "confirmation")
+            label = {"addendum_conflict": "补遗冲突", "section_assignment": "章节分配"}.get(task.task_type, "项目事项")
+            add(task.id, f"待确认：{label}", "workflow?tab=approvals", task.risk_level, "confirmation")
     for req in requirements:
         if req.status != "responded":
             add(f"response:{req.id}", f"确认响应：{req.requirement_text}", "requirements", req.risk_level, "requirement")

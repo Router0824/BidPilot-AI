@@ -138,6 +138,20 @@ export const useAppStore = defineStore('app', {
       const { data } = await api.get(`/projects/${projectId}/workflow`)
       return data.data
     },
+    async listWorkflowRuns(projectId) {
+      const { data } = await api.get(`/projects/${projectId}/workflow/runs`)
+      return data.data
+    },
+    async fetchWorkflowRun(projectId, runId) {
+      const { data } = await api.get(`/projects/${projectId}/workflow/runs/${runId}`)
+      return data.data
+    },
+    async retryWorkflowNode(projectId, nodeName) {
+      const { data } = await api.post(`/projects/${projectId}/workflow/retry`, null, {
+        params: { node_name: nodeName }, meta: { silent: true },
+      })
+      return data.data
+    },
     workflowStreamUrl(projectId) {
       const token = encodeURIComponent(this.token || localStorage.getItem('token') || '')
       return `/api/v1/projects/${projectId}/workflow/stream?token=${token}`
@@ -148,11 +162,11 @@ export const useAppStore = defineStore('app', {
       return `${proto}://${window.location.host}/api/v1/projects/${projectId}/enterprise/collaboration/ws?token=${token}`
     },
     async startWorkflow(projectId, documentIds = []) {
-      const { data } = await api.post(`/projects/${projectId}/workflow/start`, { document_ids: documentIds })
+      const { data } = await api.post(`/projects/${projectId}/workflow/start`, { document_ids: documentIds }, { meta: { silent: true } })
       return data.data
     },
     async resumeWorkflow(projectId) {
-      const { data } = await api.post(`/projects/${projectId}/workflow/resume`)
+      const { data } = await api.post(`/projects/${projectId}/workflow/resume`, null, { meta: { silent: true } })
       return data.data
     },
     async cancelWorkflow(projectId) {
@@ -164,7 +178,7 @@ export const useAppStore = defineStore('app', {
       return data.data
     },
     async startIncrementalRerun(projectId, payload) {
-      const { data } = await api.post(`/projects/${projectId}/workflow/incremental-rerun`, payload)
+      const { data } = await api.post(`/projects/${projectId}/workflow/incremental-rerun`, payload, { meta: { silent: true } })
       return data.data
     },
     async listConfirmations(projectId) {

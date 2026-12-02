@@ -17,7 +17,6 @@ test('workbench, protected editing, review persistence and Word download', async
     }, { token: auth.access_token, user: auth.user })
     await page.goto(`/project/${projectId}`)
     await expect(page.getByRole('heading', { name: '交付待办' })).toBeVisible()
-    await expect(page.locator('.demo-entry')).not.toHaveAttribute('open', '')
     await page.getByRole('button', { name: '章节', exact: true }).click()
     await expect(page.locator('.tasks')).toContainText('完成章节：技术方案')
     await expect(page.locator('.tasks')).not.toContainText('上传招标文件')

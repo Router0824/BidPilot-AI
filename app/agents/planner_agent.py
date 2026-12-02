@@ -254,7 +254,7 @@ class PlannerAgent(BaseAgent):
 
         reasons = {
             "parse_documents": "检测到待处理文件，需要先解析文档内容" if pending_parse else "文档解析结果仍可复用",
-            "extract_project_facts": "需要从招标文件和补遗中提取项目关键事实",
+            "extract_project_facts": "从招标文件与附件提取基准事实，补遗另行核对",
             "detect_addendum_conflicts": "检测到补遗文件，需要识别其对既有事实和结果的影响",
             "extract_requirements": "需要提取资格、技术、商务、交付和格式要求",
             "extract_scoring": "需要抽取评分项用于后续响应矩阵",

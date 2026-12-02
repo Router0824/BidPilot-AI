@@ -1,243 +1,304 @@
 <template>
   <div class="dashboard">
-    <div class="hero-strip">
-      <div>
-        <span class="eyebrow">BID OPERATIONS</span>
-        <h2>项目工作台</h2>
-      </div>
-      <button class="btn-primary" @click="showNewProject = true">新建项目</button>
-    </div>
+    <header class="page-heading">
+      <h1>项目工作台</h1>
+      <button class="primary" type="button" @click="dialog.showModal()">新建项目</button>
+    </header>
 
-    <div class="filters toolbar">
-      <select v-model="filterStatus">
-        <option value="">全部状态</option>
-        <option value="active">进行中</option>
-        <option value="completed">已完成</option>
-        <option value="cancelled">已取消</option>
-      </select>
-    </div>
-
-    <div v-if="loading" class="loading">加载中...</div>
-    <div v-else class="project-grid">
-      <div v-for="p in projects" :key="p.id" class="project-card" @click="openProject(p.id)">
-        <div class="card-header">
-          <h3>{{ p.name }}</h3>
-          <span :class="['status', p.workflow_status]">{{ statusLabel(p.workflow_status) }}</span>
-        </div>
-        <div class="metric-line">
-          <span><b>{{ p.document_count }}</b> 文件</span>
-          <span><b>{{ p.requirement_count }}</b> 要求</span>
-          <span class="risk-high"><b>{{ p.high_risk_count }}</b> 高风险</span>
-        </div>
-        <div class="card-body">
-          <div class="info-row"><span>类型</span><span>{{ p.project_type }}</span></div>
-          <div class="info-row"><span>负责人</span><span>{{ p.owner_name }}</span></div>
-          <div class="info-row"><span>截止日期</span><span>{{ fmtDate(p.deadline) }}</span></div>
-          <div class="info-row"><span>待确认</span><span>{{ p.pending_confirmation_count }}</span></div>
-        </div>
+    <p v-if="loadError" class="notice" role="alert">
+      项目加载失败。<button type="button" @click="loadProjects">重试</button>
+    </p>
+    <p v-else-if="loading" class="notice" role="status">正在加载项目…</p>
+    <template v-else>
+      <div class="overview" role="group" aria-label="项目重点">
+        <button v-for="item in queues" :key="item.key" type="button" :class="item.key"
+          :aria-pressed="queue === item.key && status === 'active'" @click="selectQueue(item.key)">
+          <span>{{ item.label }}</span>
+          <strong>{{ item.count }}</strong>
+        </button>
       </div>
-      <div v-if="projects.length === 0" class="empty">
-        {{ filterStatus ? '当前状态下暂无项目' : '暂无项目，点击"新建项目"开始' }}
-      </div>
-    </div>
 
-    <div v-if="showNewProject" class="modal-overlay" @click.self="showNewProject = false">
-      <div class="modal">
-        <h3>新建项目</h3>
-        <div class="form-group">
-          <label>项目名称 *</label>
-          <input v-model="newProject.name" placeholder="例：某智能管理平台建设项目" />
+      <section class="project-list" aria-labelledby="project-list-title">
+        <header class="list-heading">
+          <h2 id="project-list-title">项目列表</h2>
+          <span aria-live="polite">{{ visibleProjects.length }} 个项目</span>
+        </header>
+        <div class="filters">
+          <label class="search">搜索<input v-model="search" type="search" placeholder="项目名称或负责人" /></label>
+          <label>项目状态
+            <select v-model="status" @change="queue = ''">
+              <option v-for="[value, label] in statusOptions" :key="value" :value="value">{{ label }}</option>
+            </select>
+          </label>
+          <label>排序
+            <select v-model="sort">
+              <option value="deadline">截标时间</option>
+              <option value="updated">最近更新</option>
+            </select>
+          </label>
         </div>
-        <div class="form-group">
-          <label>项目类型</label>
-          <select v-model="newProject.project_type">
-            <option value="software">软件类</option>
-            <option value="ai">AI 类</option>
-            <option value="digital">数字化平台</option>
-            <option value="other">其他</option>
+        <div v-if="visibleProjects.length" class="rows">
+          <div class="row column-head" aria-hidden="true">
+            <span>项目</span><span>状态 / 进度</span><span>截标时间</span><span>风险与确认</span>
+          </div>
+          <ul aria-label="项目">
+            <li v-for="project in visibleProjects" :key="project.id" class="row project-row">
+              <div>
+                <router-link class="project-name" :to="`/project/${project.id}`">{{ project.name }}</router-link>
+                <p class="secondary">{{ project.owner_name || '未分配' }} · {{ typeLabels[project.project_type] || project.project_type }}</p>
+              </div>
+              <div>
+                <span class="mobile-label">状态</span>
+                <strong>{{ projectStatus(project.status) }}</strong>
+                <p class="secondary">{{ workflowLabels[project.workflow_status] || project.workflow_status || '未启动' }}</p>
+              </div>
+              <div>
+                <span class="mobile-label">截标</span>
+                <time v-if="project.deadlineAt !== null" :datetime="new Date(project.deadlineAt).toISOString()">
+                  {{ deadlineFormat.format(project.deadlineAt) }}
+                </time>
+                <span v-else class="secondary">未设置</span>
+                <p v-if="project.status === 'active' && deadlineLabel(project)" class="deadline-flag">{{ deadlineLabel(project) }}</p>
+              </div>
+              <div>
+                <span class="mobile-label">风险与确认</span>
+                <span v-if="project.high_risk_count" class="risk-label">{{ project.high_risk_count }} 项高风险要求</span>
+                <router-link v-if="project.confirmations" class="confirmation-link"
+                  :to="{ name: 'ProjectDetail', params: { id: project.id }, query: { tasks: 'confirmation' } }">{{ project.confirmations }} 项待确认</router-link>
+                <span v-if="!project.confirmations && !project.high_risk_count" class="secondary">暂无</span>
+              </div>
+            </li>
+          </ul>
+        </div>
+        <div v-else class="notice">
+          {{ projects.length ? '没有符合条件的项目。' : '暂无项目。' }}
+          <button v-if="projects.length" type="button" @click="clearFilters">清除筛选</button>
+        </div>
+      </section>
+    </template>
+
+    <dialog ref="dialog" aria-labelledby="create-title" @cancel="onCancel" @close="resetForm">
+      <form class="project-form" @submit.prevent="createProject">
+        <h2 id="create-title">新建项目</h2>
+        <label>项目名称<input v-model.trim="form.name" required maxlength="255" :disabled="creating" autofocus /></label>
+        <label>项目类型
+          <select v-model="form.project_type" :disabled="creating">
+            <option v-for="[value, label] in Object.entries(typeLabels)" :key="value" :value="value">{{ label }}</option>
           </select>
+        </label>
+        <label>投标截止时间<input v-model="form.deadline" type="datetime-local" :disabled="creating" /></label>
+        <label>项目描述<textarea v-model.trim="form.description" rows="3" :disabled="creating" /></label>
+        <p v-if="createError" class="risk-label" role="alert">{{ createError }}</p>
+        <div class="form-actions">
+          <button type="button" class="secondary-button" :disabled="creating" @click="dialog.close()">取消</button>
+          <button type="submit" class="primary" :disabled="creating">{{ creating ? '创建中…' : '创建项目' }}</button>
         </div>
-        <div class="form-group">
-          <label>描述</label>
-          <textarea v-model="newProject.description" rows="2"></textarea>
-        </div>
-        <div class="form-group">
-          <label>投标截止日期</label>
-          <input type="datetime-local" v-model="newProject.deadline" />
-        </div>
-        <div class="modal-actions">
-          <button class="btn-secondary" @click="showNewProject = false">取消</button>
-          <button class="btn-primary" @click="createProject" :disabled="creating">
-            {{ creating ? '创建中...' : '创建' }}
-          </button>
-        </div>
-      </div>
-    </div>
+      </form>
+    </dialog>
   </div>
 </template>
 
 <script setup>
-import { ref, onMounted, watch } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAppStore } from '../stores/app'
+import { deadlineFormat, projectTime } from '../projectTime'
 
 const router = useRouter()
 const store = useAppStore()
 const projects = ref([])
-const loading = ref(false)
-const filterStatus = ref('')
-const showNewProject = ref(false)
+const loading = ref(true)
+const loadError = ref(false)
+const status = ref('')
+const queue = ref('')
+const sort = ref('deadline')
+const search = ref('')
+const now = ref(Date.now())
+const dialog = ref(null)
 const creating = ref(false)
-const newProject = ref({ name: '', project_type: 'software', description: '', deadline: '' })
+const createError = ref('')
+const emptyForm = () => ({ name: '', project_type: 'software', deadline: '', description: '' })
+const form = reactive(emptyForm())
+const typeLabels = { software: '软件类', ai: 'AI 类', digital: '数字化平台', other: '其他' }
+const statusOptions = [['', '全部状态'], ['active', '进行中'], ['completed', '已完成'], ['cancelled', '已取消'], ['archived', '已归档']]
+const workflowLabels = {
+  created: '已创建', files_uploaded: '已上传文件', parsing: '解析中', parsed: '已解析',
+  extracting_requirements: '提取要求中', waiting_confirmation: '等待确认', waiting_for_confirmation: '等待确认',
+  facts_confirmed: '事实已确认', matrix_generated: '矩阵已生成', outline_generated: '大纲已生成',
+  drafting: '生成中', draft_completed: '草稿完成', reviewing: '审查中', review_completed: '审查完成',
+  ready_to_export: '待导出', exported: '已导出', failed: '执行失败', cancelled: '工作流已取消', retrying: '重试中',
+}
 
-onMounted(loadProjects)
-watch(filterStatus, loadProjects)
+function projectStatus(value) {
+  return statusOptions.find(([key]) => key === value)?.[1] || value || '未知'
+}
+
+function hoursLeft(project) {
+  return project.deadlineAt === null ? Infinity : (project.deadlineAt - now.value) / 3600000
+}
+
+function deadlineLabel(project) {
+  const hours = hoursLeft(project)
+  if (hours < 0) return '已逾期'
+  if (hours <= 72) return '72 小时内截标'
+  return ''
+}
+
+const activeProjects = computed(() => projects.value.filter(project => project.status === 'active'))
+const queues = computed(() => [
+  { key: '', label: '进行中', count: activeProjects.value.length },
+  { key: 'due', label: '72 小时内截标', count: activeProjects.value.filter(p => hoursLeft(p) >= 0 && hoursLeft(p) <= 72).length },
+  { key: 'overdue', label: '已逾期', count: activeProjects.value.filter(p => hoursLeft(p) < 0).length },
+  { key: 'confirmation', label: '有待确认', count: activeProjects.value.filter(p => p.confirmations > 0).length },
+])
+
+const visibleProjects = computed(() => {
+  const keyword = search.value.trim().toLocaleLowerCase()
+  return projects.value.filter(project => {
+    if (status.value && project.status !== status.value) return false
+    if (queue.value === 'due' && (hoursLeft(project) < 0 || hoursLeft(project) > 72)) return false
+    if (queue.value === 'overdue' && hoursLeft(project) >= 0) return false
+    if (queue.value === 'confirmation' && !project.confirmations) return false
+    return `${project.name} ${project.owner_name || ''}`.toLocaleLowerCase().includes(keyword)
+  }).sort((a, b) => {
+    if (sort.value === 'deadline') {
+      const left = a.deadlineAt ?? Infinity
+      const right = b.deadlineAt ?? Infinity
+      if (left !== right) return left - right
+    }
+    return (projectTime(b.updated_at) ?? 0) - (projectTime(a.updated_at) ?? 0)
+  })
+})
+
+function selectQueue(key) {
+  const alreadySelected = status.value === 'active' && queue.value === key
+  status.value = alreadySelected ? '' : 'active'
+  queue.value = alreadySelected ? '' : key
+}
+
+function clearFilters() {
+  search.value = ''
+  status.value = ''
+  queue.value = ''
+}
 
 async function loadProjects() {
   loading.value = true
+  loadError.value = false
   try {
-    projects.value = await store.fetchProjects({ status: filterStatus.value })
+    projects.value = (await store.fetchProjects()).map(project => ({
+      ...project, deadlineAt: projectTime(project.deadline),
+      confirmations: (project.pending_confirmation_count ?? 0) + (project.pending_fact_count ?? 0),
+    }))
+  } catch {
+    loadError.value = true
   } finally {
     loading.value = false
   }
 }
 
-function statusLabel(s) {
-  const map = { created: '已创建', files_uploaded: '已上传', parsing: '解析中', parsed: '已解析',
-    extracting_requirements: '提取中', waiting_for_confirmation: '等待确认', facts_confirmed: '已确认',
-    matrix_generated: '矩阵已生成', outline_generated: '大纲已生成', drafting: '生成中',
-    draft_completed: '草稿完成', reviewing: '审查中', review_completed: '审查完成',
-    ready_to_export: '待导出', exported: '已导出', failed: '失败', cancelled: '已取消', retrying: '重试中' }
-  return map[s] || s
+function resetForm() {
+  Object.assign(form, emptyForm())
+  createError.value = ''
 }
 
-function fmtDate(d) { return d ? new Date(d).toLocaleDateString('zh-CN') : '-' }
+function onCancel(event) {
+  if (creating.value) event.preventDefault()
+}
 
 async function createProject() {
-  if (!newProject.value.name) return
+  if (creating.value) return
+  if (!form.name) {
+    createError.value = '请输入项目名称。'
+    return
+  }
   creating.value = true
+  createError.value = ''
   try {
-    await store.createProject({...newProject.value})
-    showNewProject.value = false
-    newProject.value = { name: '', project_type: 'software', description: '', deadline: '' }
-    await loadProjects()
+    const project = await store.createProject({
+      ...form,
+      deadline: form.deadline ? new Date(form.deadline).toISOString() : null,
+      description: form.description || null,
+    })
+    dialog.value.close()
+    await router.push({ name: 'ProjectDetail', params: { id: project.id } })
+  } catch (error) {
+    const detail = error.response?.data?.detail
+    createError.value = typeof detail === 'string' ? detail : '创建失败，请检查项目资料后重试。'
   } finally {
     creating.value = false
   }
 }
 
-function openProject(id) {
-  store.currentProject = projects.value.find(p => p.id === id)
-  router.push(`/project/${id}`)
-}
+let clock
+onMounted(() => {
+  loadProjects()
+  clock = setInterval(() => { now.value = Date.now() }, 60000)
+})
+onUnmounted(() => clearInterval(clock))
 </script>
 
 <style scoped>
-.dashboard { max-width: 1260px; }
-.hero-strip {
-  position: relative;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 18px;
-  padding: 26px 28px;
-  border: 1px solid rgba(255,255,255,.86);
-  border-radius: 8px;
-  background:
-    linear-gradient(120deg, rgba(255,255,255,.92), rgba(255,255,255,.66)),
-    radial-gradient(circle at 82% 28%, rgba(37,99,235,.12), transparent 28%);
-  box-shadow: var(--shadow-soft);
-  backdrop-filter: blur(24px) saturate(1.16);
-  overflow: hidden;
+.dashboard { max-width: 1260px; margin: 0 auto; line-height: 1.5; }
+.page-heading, .list-heading, .form-actions { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+h1 { font-size: 28px; }
+h2 { font-size: 19px; }
+.primary, .secondary-button, .notice button {
+  min-height: 40px; padding: 8px 14px; border: 1px solid #d8dee6; border-radius: 6px;
+  background: white; color: var(--ink); font-size: 14px; font-weight: 650; cursor: pointer;
 }
-.hero-strip::after {
-  content: "";
-  position: absolute;
-  right: 26px;
-  bottom: 18px;
-  width: 96px;
-  height: 2px;
-  border-radius: 999px;
-  background: linear-gradient(90deg, transparent, rgba(17,24,39,.22));
-  transform: none;
-  pointer-events: none;
+.primary { background: var(--brand); border-color: var(--brand); color: white; white-space: nowrap; }
+.primary:hover { background: var(--brand-hover); }
+button:disabled { opacity: .6; cursor: wait; }
+.overview {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin: 22px 0 30px;
+  border-block: 1px solid #dbe1e9; background: #fff;
 }
-.eyebrow {
-  display: block;
-  margin-bottom: 6px;
-  color: var(--muted);
-  font-size: 11px;
-  font-weight: 900;
-  letter-spacing: .12em;
+.overview button {
+  display: grid; justify-items: start; gap: 4px; text-align: left; min-height: 87px; padding: 12px 16px;
+  background: transparent; color: #425268; border: 0; border-inline-end: 1px solid #e3e8ee; font-size: 14px; cursor: pointer;
 }
-h2 { margin: 0; font-size: 28px; color: var(--ink); }
-.btn-primary {
-  padding: 10px 20px; background: #0f3460; color: white; border: none;
-  border-radius: 6px; cursor: pointer; font-size: 14px;
+.overview button:last-child { border-inline-end: 0; }
+.overview button:hover, .overview button[aria-pressed="true"] { background: var(--brand-soft); }
+.overview button[aria-pressed="true"] { box-shadow: inset 0 -3px var(--brand); }
+.overview strong { font-size: 24px; color: #193852; font-variant-numeric: tabular-nums; }
+.overview .due strong { color: #85521c; }
+.overview .overdue strong { color: #9d3035; }
+.overview .confirmation strong { color: #306951; }
+.list-heading span, .secondary, .mobile-label { color: #526071; font-size: 13px; }
+.filters { display: grid; grid-template-columns: minmax(0, 1fr) minmax(115px, 148px) minmax(115px, 148px); gap: 12px; margin: 14px 0; }
+label { display: grid; gap: 5px; font-size: 14px; font-weight: 600; color: #39495b; min-width: 0; }
+input, select, textarea { width: 100%; min-width: 0; min-height: 40px; padding: 8px 10px; font-size: 14px; }
+.rows { border: 1px solid #dbe1e9; border-radius: 8px; background: #fff; }
+ul { list-style: none; }
+.row { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1.12fr) minmax(0, 1fr); align-items: start; gap: 14px; padding: 13px 16px; }
+.column-head { background: #f3f6f8; color: #425268; font-size: 13px; font-weight: 650; border-radius: 7px 7px 0 0; }
+.project-row { border-top: 1px solid #e3e8ee; font-size: 14px; overflow-wrap: anywhere; }
+.project-row:hover { background: #f8fafc; }
+.project-name, .confirmation-link { color: var(--brand); text-decoration: none; }
+.project-name { font-weight: 700; font-size: 16px; }
+.project-name:hover, .confirmation-link:hover { text-decoration: underline; }
+.secondary { margin-top: 2px; }
+time { font-variant-numeric: tabular-nums; }
+.deadline-flag, .risk-label { color: #983138; font-size: 13px; }
+.confirmation-link { display: block; }
+.mobile-label { display: none; }
+.notice { padding: 16px 0; color: #526071; }
+.notice button { margin-inline-start: 6px; }
+dialog { width: min(440px, calc(100% - 24px)); max-height: calc(100dvh - 24px); margin: auto; border: 1px solid #dbe1e9; border-radius: 8px; }
+dialog::backdrop { background: #18263566; }
+.project-form { display: grid; gap: 14px; padding: 20px; }
+.form-actions { justify-content: flex-end; }
+@media (max-width: 760px) {
+  .row { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 8px; padding: 12px; }
+  .project-row > :first-child { grid-column: 1 / -1; }
+  .column-head { display: none; }
+  .project-row:first-child { border-top: 0; }
+  .mobile-label { display: block; margin-bottom: 3px; }
+  .overview { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .overview button:nth-child(2) { border-inline-end: 0; }
+  .overview button:nth-child(-n+2) { border-bottom: 1px solid #e3e8ee; }
+  .filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .search { grid-column: 1 / -1; }
 }
-.btn-secondary { padding: 10px 20px; background: #eee; border: none; border-radius: 6px; cursor: pointer; font-size: 14px; }
-.filters { margin-bottom: 16px; }
-.toolbar {
-  display: inline-flex;
-  padding: 6px;
-  border: 1px solid rgba(255,255,255,.86);
-  background: rgba(255,255,255,.68);
-  border-radius: 8px;
-  box-shadow: 0 8px 24px rgba(17,24,39,.06);
-  backdrop-filter: blur(18px);
-}
-.filters select { padding: 8px 12px; border: 1px solid #ddd; border-radius: 6px; font-size: 13px; }
-.project-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 16px; }
-.project-card {
-  position: relative;
-  background: rgba(255,255,255,.82); border-radius: 8px; padding: 18px; cursor: pointer;
-  border: 1px solid rgba(255,255,255,.86);
-  box-shadow: var(--shadow-soft);
-  transition: box-shadow 0.22s, transform .18s, border-color .18s, background .18s;
-  backdrop-filter: blur(20px) saturate(1.12);
-  overflow: hidden;
-}
-.project-card::before {
-  content: "";
-  position: absolute;
-  inset: 0 auto 0 0;
-  width: 100%;
-  height: 3px;
-  background: linear-gradient(90deg, #111827, #9ca3af, transparent);
-}
-.project-card:hover { box-shadow: var(--shadow-lift); transform: translateY(-3px); border-color: rgba(17,24,39,.10); background: rgba(255,255,255,.94); }
-.card-header { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 12px; }
-.card-header h3 { margin: 0; font-size: 17px; color: var(--ink); line-height: 1.35; padding-right: 10px; }
-.status {
-  font-size: 11px; padding: 4px 9px; border-radius: 999px; background: rgba(17,24,39,.06); color: var(--ink); white-space: nowrap;
-}
-.metric-line {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 8px;
-  margin-bottom: 14px;
-  padding: 10px 0;
-  border-block: 1px solid rgba(17,24,39,.07);
-  color: var(--ink-soft);
-  font-size: 12px;
-}
-.metric-line b { display: block; color: var(--ink); font-size: 18px; line-height: 1.1; }
-.info-row { display: flex; justify-content: space-between; font-size: 13px; color: var(--ink-soft); padding: 4px 0; }
-.risk-high { color: var(--red) !important; font-weight: 700; }
-.empty { text-align: center; color: #999; padding: 60px 0; }
-.loading { text-align: center; padding: 40px; color: #999; }
-.modal-overlay {
-  position: fixed; inset: 0; background: rgba(0,0,0,0.4); display: flex;
-  align-items: center; justify-content: center; z-index: 100;
-}
-.modal {
-  background: white; border-radius: 12px; padding: 28px; width: 480px; max-width: 90vw;
-}
-.modal h3 { margin: 0 0 20px; font-size: 18px; }
-.form-group { margin-bottom: 14px; }
-.form-group label { display: block; margin-bottom: 4px; font-size: 13px; color: #333; font-weight: 500; }
-.form-group input, .form-group select, .form-group textarea {
-  width: 100%; padding: 8px 12px; border: 1px solid #ddd; border-radius: 6px; font-size: 14px; box-sizing: border-box;
-}
-.modal-actions { display: flex; gap: 10px; justify-content: flex-end; margin-top: 20px; }
 </style>

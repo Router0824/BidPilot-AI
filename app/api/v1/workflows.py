@@ -1,7 +1,7 @@
 import asyncio
 import json
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from jose import JWTError, jwt
 from sse_starlette.sse import EventSourceResponse
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,6 +19,18 @@ from app.schemas import (
 )
 
 router = APIRouter(prefix="/projects/{project_id}/workflow", tags=["workflow"])
+_changing_projects: set[str] = set()
+
+
+async def workflow_mutation(project_id: str, db: AsyncSession = Depends(get_db)):
+    if project_id in _changing_projects:
+        raise HTTPException(409, "该项目已有执行操作正在处理")
+    _changing_projects.add(project_id)
+    try:
+        yield db
+        await db.commit()
+    finally:
+        _changing_projects.discard(project_id)
 
 
 def _validate_stream_token(token: str | None) -> dict | None:
@@ -41,6 +53,24 @@ async def get_workflow_status(
     svc = WorkflowService(db)
     status = await svc.get_workflow_status(project_id)
     return APIResponse(data=status)
+
+
+@router.get("/runs")
+async def list_workflow_runs(
+    project_id: str, limit: int = Query(25, ge=1, le=100),
+    db: AsyncSession = Depends(get_db), user: dict = Depends(require_auth),
+):
+    return APIResponse(data=await WorkflowService(db).list_runs(project_id, limit))
+
+
+@router.get("/runs/{run_id}")
+async def get_workflow_run(
+    project_id: str, run_id: str, db: AsyncSession = Depends(get_db), user: dict = Depends(require_auth),
+):
+    try:
+        return APIResponse(data=await WorkflowService(db).get_workflow_status(project_id, run_id))
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
 
 
 @router.get("/stream")
@@ -84,7 +114,7 @@ async def stream_workflow_status(
 async def start_workflow(
     project_id: str,
     data: WorkflowStartRequest | None = None,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(workflow_mutation),
     user: dict = Depends(require_auth),
 ):
     svc = WorkflowService(db)
@@ -108,12 +138,10 @@ async def preview_workflow_impact(
     user: dict = Depends(require_auth),
 ):
     svc = WorkflowService(db)
-    result = await svc.create_impact_preview(
-        project_id,
-        data.change_type,
-        data.changed_document_ids,
-        user,
-    )
+    try:
+        result = await svc.create_impact_preview(project_id, data.change_type, data.changed_document_ids, user)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
     return APIResponse(data=result)
 
 
@@ -121,7 +149,7 @@ async def preview_workflow_impact(
 async def start_incremental_rerun(
     project_id: str,
     data: WorkflowIncrementalRunRequest,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(workflow_mutation),
     user: dict = Depends(require_auth),
 ):
     svc = WorkflowService(db)
@@ -148,13 +176,13 @@ async def start_incremental_rerun(
 @router.post("/pause")
 async def pause_workflow(
     project_id: str,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(workflow_mutation),
     user: dict = Depends(require_auth),
 ):
     svc = WorkflowService(db)
     result = await svc.pause_workflow(project_id)
     if "error" in result:
-        raise HTTPException(404, result["error"])
+        raise HTTPException(409, result["error"])
     return APIResponse(data=result)
 
 
@@ -162,13 +190,13 @@ async def pause_workflow(
 async def resume_workflow(
     project_id: str,
     from_node: str | None = None,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(workflow_mutation),
     user: dict = Depends(require_auth),
 ):
     svc = WorkflowService(db)
-    result = await svc.resume_workflow(project_id, from_node)
+    result = await svc.resume_workflow(project_id, from_node, user)
     if "error" in result:
-        raise HTTPException(404, result["error"])
+        raise HTTPException(result.get("status_code", 409), result["error"])
     return APIResponse(data=result)
 
 
@@ -176,26 +204,29 @@ async def resume_workflow(
 async def retry_node(
     project_id: str,
     node_name: str,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(workflow_mutation),
     user: dict = Depends(require_auth),
 ):
     svc = WorkflowService(db)
-    result = await svc.retry_node(project_id, node_name)
+    try:
+        result = await svc.retry_node(project_id, node_name)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
     if "error" in result:
-        raise HTTPException(404, result["error"])
+        raise HTTPException(409, result["error"])
     return APIResponse(data=result)
 
 
 @router.post("/cancel")
 async def cancel_workflow(
     project_id: str,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(workflow_mutation),
     user: dict = Depends(require_auth),
 ):
     svc = WorkflowService(db)
     result = await svc.cancel_workflow(project_id)
     if "error" in result:
-        raise HTTPException(404, result["error"])
+        raise HTTPException(409, result["error"])
     return APIResponse(data=result)
 
 
@@ -215,6 +246,9 @@ async def list_confirmations(
         "source_page": t.source_page, "risk_level": t.risk_level,
         "conflicts": t.conflicts, "status": t.status, "assigned_to": t.assigned_to,
         "created_at": str(t.created_at),
+        "resource_version": t.resource_version, "resolved_at": t.resolved_at,
+        "resolved_by": t.resolved_by, "resolved_value": t.resolved_value,
+        "resolution": t.resolution, "comment": t.comment,
     } for t in tasks])
 
 
@@ -223,13 +257,13 @@ async def resolve_confirmation(
     project_id: str,
     confirmation_id: str,
     data: ConfirmationAction,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(workflow_mutation),
     user: dict = Depends(require_auth),
 ):
     svc = WorkflowService(db)
     result = await svc.process_confirmation(
-        project_id, confirmation_id, data.action, data.value, data.comment, user
+        project_id, confirmation_id, data.action, data.value, data.comment, user, data.resource_version,
     )
     if "error" in result:
-        raise HTTPException(404, result["error"])
+        raise HTTPException(result["status_code"], result["error"])
     return APIResponse(data=result)

@@ -1,5 +1,6 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import api from '../api'
+import { useAppStore } from '../stores/app'
 
 const routes = [
   { path: '/login', name: 'Login', component: () => import('../pages/LoginPage.vue') },
@@ -27,24 +28,29 @@ const routes = [
 const router = createRouter({
   history: createWebHistory(),
   routes,
+  scrollBehavior(to, from, savedPosition) {
+    if (savedPosition) return savedPosition
+    if (to.path !== from.path && !to.query.panel) return { top: 0 }
+  },
 })
 
-let sessionChecked = false
+let checkedToken = null
 
 router.beforeEach(async to => {
   if (to.path === '/login') return true
 
   const token = localStorage.getItem('token')
   if (!token) return '/login'
-  if (sessionChecked) return true
+  if (checkedToken === token) return true
 
   try {
-    await api.get('/auth/me', { meta: { silent: true } })
-    sessionChecked = true
+    const { data } = await api.get('/auth/me', { meta: { silent: true } })
+    useAppStore().user = data.data
+    checkedToken = token
     return true
   } catch {
     localStorage.removeItem('token')
-    sessionChecked = false
+    checkedToken = null
     return '/login'
   }
 })

@@ -61,6 +61,10 @@ async def update_requirement(
     existing = await svc.get_requirement(requirement_id)
     if not existing or existing.project_id != project_id:
         raise HTTPException(404, "要求不存在")
+    if data.status in ("confirmed", "responded") and (existing.mandatory or existing.risk_level == "high") and user["role"] not in (
+        "admin", "project_admin", "reviewer",
+    ):
+        raise HTTPException(403, "关键要求需要管理员或审核人员确认")
     if data.response_section_id:
         from app.domain.models import OutlineSection
         section = await db.get(OutlineSection, data.response_section_id)
@@ -72,8 +76,9 @@ async def update_requirement(
         draft = await db.get(DraftVersion, section.current_version_id) if section and section.current_version_id else None
         if not draft or not (draft.content or "").strip():
             raise HTTPException(422, "请先关联并完成响应章节")
-        if existing.risk_level == "high" and user["role"] not in ("admin", "project_admin", "reviewer"):
-            raise HTTPException(403, "高风险响应需审核人员确认")
+    if "response_section_id" in data.model_fields_set and data.response_section_id != existing.response_section_id:
+        if data.status is None and existing.status == "responded":
+            data.status = "confirmed"
     req = await svc.update_requirement(requirement_id, data)
     if not req:
         raise HTTPException(404, "要求不存在")
@@ -89,6 +94,11 @@ async def confirm_requirement(
     db: AsyncSession = Depends(get_db), user: dict = Depends(require_auth),
 ):
     svc = RequirementService(db)
+    existing = await svc.get_requirement(requirement_id)
+    if not existing or existing.project_id != project_id:
+        raise HTTPException(404, "要求不存在")
+    if (existing.mandatory or existing.risk_level == "high") and user["role"] not in ("admin", "project_admin", "reviewer"):
+        raise HTTPException(403, "关键要求需要管理员或审核人员确认")
     req = await svc.confirm_requirement(requirement_id, user)
     if not req:
         raise HTTPException(404, "要求不存在")
@@ -330,10 +340,18 @@ async def confirm_fact(
     project_id: str, fact_id: str, data: ConfirmationAction,
     db: AsyncSession = Depends(get_db), user: dict = Depends(require_auth),
 ):
-    result = await db.execute(select(ProjectFact).where(ProjectFact.id == fact_id))
+    result = await db.execute(select(ProjectFact).where(ProjectFact.id == fact_id, ProjectFact.project_id == project_id))
     fact = result.scalar_one_or_none()
     if not fact:
         raise HTTPException(404, "事实不存在")
+    if fact.version != data.resource_version:
+        raise HTTPException(409, "事实已被更新，请刷新后确认")
+    if (fact.risk_level == "high" or fact.fact_key in ("budget", "duration", "deadline")) and user["role"] not in (
+        "admin", "project_admin", "reviewer",
+    ):
+        raise HTTPException(403, "关键事实需要管理员或审核人员确认")
+    if data.action == "modify_and_approve" and not (data.value or "").strip():
+        raise HTTPException(422, "请填写确认后的值")
 
     if data.action == "approve":
         fact.confirmation_status = ConfirmStatus.CONFIRMED.value
@@ -456,6 +474,7 @@ async def update_finding(
         raise HTTPException(404, "审查发现不存在")
     await EnterpriseService(db).audit("review_finding", project_id, status, user, before,
         {"finding_id": finding.id, "reason": ignore_reason})
+    await EvidenceGraphService(db).rebuild_project_links(project_id)
     return APIResponse(data={"id": finding.id, "status": finding.status})
 
 
